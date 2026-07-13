@@ -31,7 +31,7 @@ from typing import Protocol
 
 import chromadb
 from chromadb.config import Settings as ChromaSettings
-from sentence_transformers import SentenceTransformer
+import openai
 
 from schemas import DocumentChunk, RAGResult
 from utils import get_logger, get_settings
@@ -136,8 +136,11 @@ class ChromaPersonaMemory:
     """
 
     def __init__(self) -> None:
-        self._embedder = SentenceTransformer(settings.embedding_model)
-        logger.info("Loaded embedding model", model=settings.embedding_model)
+        self._client = openai.OpenAI(
+            api_key=settings.gemini_api_key,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/"
+        )
+        logger.info("Using Gemini API for embeddings", model="gemini-embedding-001")
 
         chroma_client = chromadb.PersistentClient(
             path=settings.chroma_persist_dir,
@@ -152,6 +155,18 @@ class ChromaPersonaMemory:
             collection=settings.chroma_collection_name,
             documents=self._collection.count(),
         )
+
+    def _get_embedding(self, text: str) -> list[float]:
+        """Fetch embedding from Gemini API via OpenAI compatibility layer."""
+        try:
+            resp = self._client.embeddings.create(
+                model="gemini-embedding-001",
+                input=text
+            )
+            return resp.data[0].embedding
+        except Exception as exc:
+            logger.error("Failed to generate embedding", error=str(exc))
+            raise
 
     # ------------------------------------------------------------------
     # Ingestion
@@ -173,6 +188,19 @@ class ChromaPersonaMemory:
         chunks = _chunk_text(text)
         logger.info("Chunked document", source=source_file, chunks=len(chunks))
 
+        # Batch embed all chunks
+        raw_embeddings = []
+        try:
+            resp = self._client.embeddings.create(
+                model="gemini-embedding-001",
+                input=chunks
+            )
+            raw_embeddings = [item.embedding for item in resp.data]
+        except Exception as exc:
+            logger.error("Failed to generate batch embeddings", error=str(exc))
+            # Fallback to individual embeddings if batch fails
+            raw_embeddings = [self._get_embedding(chunk) for chunk in chunks]
+
         ids, embeddings, documents, metadatas = [], [], [], []
 
         for idx, chunk in enumerate(chunks):
@@ -180,7 +208,7 @@ class ChromaPersonaMemory:
             raw_id = f"{persona_id}::{source_file}::{idx}"
             chunk_id = hashlib.sha256(raw_id.encode()).hexdigest()[:32]
 
-            embedding = self._embedder.encode(chunk).tolist()
+            embedding = raw_embeddings[idx]
 
             ids.append(chunk_id)
             embeddings.append(embedding)
@@ -190,7 +218,7 @@ class ChromaPersonaMemory:
                     "persona_id": persona_id,
                     "source_file": source_file,
                     "chunk_index": idx,
-                    "embedding_model": settings.embedding_model,
+                    "embedding_model": "gemini-embedding-001",
                 }
             )
 
@@ -239,7 +267,7 @@ class ChromaPersonaMemory:
             logger.warning("ChromaDB collection is empty — RAG disabled")
             return RAGResult(chunks=[], query=query, persona_id=persona_id)
 
-        query_embedding = self._embedder.encode(query).tolist()
+        query_embedding = self._get_embedding(query)
 
         results = self._collection.query(
             query_embeddings=[query_embedding],

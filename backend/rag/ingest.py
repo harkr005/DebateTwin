@@ -41,9 +41,9 @@ def main() -> None:
     memory = get_memory()
     try:
         count = memory.ingest_file(args.file, persona_id=args.persona)
-        print(f"✅  Ingested {count} chunks from '{args.file}' → persona='{args.persona}'")
+        print(f"[SUCCESS] Ingested {count} chunks from '{args.file}' -> persona='{args.persona}'")
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
-        print(f"❌  Ingestion failed: {exc}", file=sys.stderr)
+        print(f"[ERROR] Ingestion failed: {exc}", file=sys.stderr)
         sys.exit(1)
 
 

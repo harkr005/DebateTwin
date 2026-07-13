@@ -180,37 +180,59 @@ Based on your analysis above:
 {_JSON_SCHEMA_INSTRUCTION}
 """
 
-    try:
-        score_message = _client.chat.completions.create(
-            model=settings.judge_model,
-            max_tokens=800,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "user", "content": analysis_prompt},
-                {"role": "assistant", "content": cot_response},
-                {"role": "user", "content": scoring_prompt},
-            ],
-        )
-        raw_json = score_message.choices[0].message.content or ""
-        score_dict = _extract_json(raw_json)
+    import time
+    max_attempts = 4
+    delay = 2
+    rubric = None
 
-        # Validate via Pydantic
-        rubric = JudgeRubric(**score_dict)
-        logger.info(
-            "Judge scored debate",
-            winner=rubric.winner,
-            total=rubric.total_score,
-        )
-    except (openai.APIError, ValueError, json.JSONDecodeError) as exc:
-        logger.error("Judge scoring failed", error=str(exc))
-        # Fallback rubric — never crash the debate
-        rubric = JudgeRubric(
-            winner=AgentRole.USER_TWIN,
-            logic_score=5,
-            evidence_score=5,
-            rebuttal_score=5,
-            summary="Scoring failed due to a technical error. Scores are defaults.",
-        )
+    for attempt in range(max_attempts):
+        try:
+            # Add a 3-second delay on the first attempt to space out the requests,
+            # and exponential backoff on subsequent retry attempts.
+            if attempt == 0:
+                time.sleep(3)
+            else:
+                wait_time = delay * (2 ** (attempt - 1))
+                logger.warning(
+                    f"Judge Pass 2: Retrying API call in {wait_time}s (attempt {attempt + 1}/{max_attempts}) due to previous failure..."
+                )
+                time.sleep(wait_time)
+
+            score_message = _client.chat.completions.create(
+                model=settings.judge_model,
+                max_tokens=800,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "user", "content": analysis_prompt},
+                    {"role": "assistant", "content": cot_response},
+                    {"role": "user", "content": scoring_prompt},
+                ],
+            )
+            raw_json = score_message.choices[0].message.content or ""
+            score_dict = _extract_json(raw_json)
+
+            # Validate via Pydantic
+            rubric = JudgeRubric(**score_dict)
+            logger.info(
+                "Judge scored debate",
+                winner=rubric.winner,
+                total=rubric.total_score,
+            )
+            break
+        except (openai.APIError, ValueError, json.JSONDecodeError) as exc:
+            logger.warning(
+                f"Judge Pass 2 attempt {attempt + 1}/{max_attempts} failed: {exc}"
+            )
+            if attempt == max_attempts - 1:
+                logger.error("Judge scoring failed after all retries", error=str(exc))
+                # Fallback rubric — never crash the debate
+                rubric = JudgeRubric(
+                    winner=AgentRole.USER_TWIN,
+                    logic_score=5,
+                    evidence_score=5,
+                    rebuttal_score=5,
+                    summary="Scoring failed due to a technical error. Scores are defaults.",
+                )
 
     # Emit scores event to frontend
     if callback:

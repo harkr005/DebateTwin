@@ -75,8 +75,13 @@ def _format_rag_context(rag_result: Any) -> str:
 
 
 def _build_conversation_messages(state: DebateState) -> list[dict]:
-    """Convert debate history into Anthropic messages format."""
-    messages = []
+    """Convert debate history into OpenAI messages format starting with a user seed message."""
+    messages = [
+        {
+            "role": "user",
+            "content": f"Begin the debate. The topic is: {state.topic}",
+        }
+    ]
     for turn in state.history:
         role = "user" if turn.role == AgentRole.CHALLENGER else "assistant"
         messages.append({"role": role, "content": turn.content})
@@ -133,15 +138,6 @@ def user_twin_node(state: dict) -> dict:
     # --- 3. Stream from Claude ---
     system_prompt = _build_system_prompt(rag_context, debate.topic)
     messages = _build_conversation_messages(debate)
-
-    # Seed the conversation if it's the first turn
-    if not messages:
-        messages = [
-            {
-                "role": "user",
-                "content": f"Begin the debate. The topic is: {debate.topic}",
-            }
-        ]
 
     full_response = ""
     try:

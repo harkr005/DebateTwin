@@ -55,4 +55,4 @@ chroma_store/
 *.swo
 
 # Miscellaneous
-{backend/
+debug_next.js
